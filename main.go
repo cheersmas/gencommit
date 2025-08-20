@@ -108,8 +108,13 @@ func getGitDiff() (string, error) {
 
 func generateCommitMessage(diff string) (string, error) {
 	// Prepare the prompt for Ollama
-	prompt := fmt.Sprintf(`Based on the following git diff, generate a concise commit message in one line. 
-Focus on what changed and why. Keep it clear and descriptive.
+	prompt := fmt.Sprintf(`Generate a concise commit message based on this git diff. 
+
+IMPORTANT: Return ONLY the commit message text. Do not include:
+- Any explanations
+- Thinking process
+- Tags like <think> or <thinking>
+- Introductory phrases like "Based on the diff" or "The changes show"
 
 Git diff:
 %s
@@ -151,10 +156,97 @@ Commit message:`, diff)
 
 	// Clean up the response
 	commitMsg := strings.TrimSpace(ollamaResp.Response)
+
+	// Remove any <think> blocks that might appear
+	commitMsg = removeThinkBlocks(commitMsg)
+
+	// Remove any remaining thinking-related text patterns
+	commitMsg = removeThinkingPatterns(commitMsg)
+
+	// Clean up formatting
 	commitMsg = strings.ReplaceAll(commitMsg, "\n", " ")
 	commitMsg = strings.ReplaceAll(commitMsg, "\"", "'")
+	commitMsg = strings.TrimSpace(commitMsg)
 
 	return commitMsg, nil
+}
+
+func removeThinkBlocks(text string) string {
+	// Remove <think>...</think> blocks
+	start := strings.Index(text, "<think>")
+	if start == -1 {
+		// Also check for variations like <thinking>, <thought>, etc.
+		start = strings.Index(text, "<thinking>")
+		if start == -1 {
+			start = strings.Index(text, "<thought>")
+			if start == -1 {
+				start = strings.Index(text, "<reasoning>")
+				if start == -1 {
+					return text
+				}
+			}
+		}
+	}
+
+	// Find the corresponding closing tag
+	var end int
+	var tagLength int
+	if strings.HasPrefix(text[start:], "<think>") {
+		end = strings.Index(text, "</think>")
+		tagLength = 8 // length of "</think>"
+	} else if strings.HasPrefix(text[start:], "<thinking>") {
+		end = strings.Index(text, "</thinking>")
+		tagLength = 11 // length of "</thinking>"
+	} else if strings.HasPrefix(text[start:], "<thought>") {
+		end = strings.Index(text, "</thought>")
+		tagLength = 10 // length of "</thought>"
+	} else if strings.HasPrefix(text[start:], "<reasoning>") {
+		end = strings.Index(text, "</reasoning>")
+		tagLength = 12 // length of "</reasoning>"
+	}
+
+	if end == -1 {
+		// If no closing tag, just remove from start to end
+		return strings.TrimSpace(text[:start])
+	}
+
+	// Remove the think block and clean up
+	result := text[:start] + text[end+tagLength:]
+	return strings.TrimSpace(result)
+}
+
+func removeThinkingPatterns(text string) string {
+	// Remove common thinking patterns that might appear
+	patterns := []string{
+		"Let me think about this",
+		"Let me analyze",
+		"Based on the diff",
+		"Looking at the changes",
+		"The changes show",
+		"I can see that",
+		"This appears to be",
+		"From the diff",
+	}
+
+	result := text
+	for _, pattern := range patterns {
+		if strings.HasPrefix(strings.ToLower(result), strings.ToLower(pattern)) {
+			// Find the end of the sentence or line
+			periodIndex := strings.Index(result, ".")
+			newlineIndex := strings.Index(result, "\n")
+
+			if periodIndex != -1 && (newlineIndex == -1 || periodIndex < newlineIndex) {
+				result = strings.TrimSpace(result[periodIndex+1:])
+			} else if newlineIndex != -1 {
+				result = strings.TrimSpace(result[newlineIndex+1:])
+			} else {
+				result = strings.TrimSpace(result[len(pattern):])
+			}
+			break
+		}
+	}
+
+	return result
 }
 
 func limitWords(text string, maxWords int) string {
